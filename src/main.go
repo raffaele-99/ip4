@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"flag"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -203,30 +202,44 @@ func findInterface(name string) (*net.Interface, error) {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "Usage: ip4 <command> [options] [arguments]\n\n")
+	fmt.Fprintf(os.Stderr, "Usage: ip4 <command> [arguments]\n\n")
 	fmt.Fprintf(os.Stderr, "Commands:\n")
-	fmt.Fprintf(os.Stderr, "  list                List all interfaces and their addresses\n")
-	fmt.Fprintf(os.Stderr, "  show <interface>    Print the IPv4 address for an interface\n")
-	fmt.Fprintf(os.Stderr, "  status <interface>  Print detailed information about an interface\n")
+	fmt.Fprintf(os.Stderr, "  list [all|names|routers]  List interfaces and their addresses\n")
+	fmt.Fprintf(os.Stderr, "  print <interface>         Print the IPv4 address for an interface\n")
+	fmt.Fprintf(os.Stderr, "  info <interface>          Print detailed information about an interface\n")
 	fmt.Fprintf(os.Stderr, "\nRun 'ip4 <command> -h' for more information on a command.\n")
 }
 
 func cmdList(args []string) {
-	fs := flag.NewFlagSet("list", flag.ExitOnError)
-	var showAll bool
-	var showNames bool
-	var showRouter bool
-	fs.BoolVar(&showAll, "a", false, "show all details for all interfaces")
-	fs.BoolVar(&showNames, "n", false, "print interface names only")
-	fs.BoolVar(&showRouter, "r", false, "print router addresses")
-	fs.Parse(args)
+	mode := ""
+	if len(args) == 1 {
+		switch args[0] {
+		case "all", "names", "routers":
+			mode = args[0]
+		case "-h", "--help":
+			fmt.Fprintf(os.Stderr, "Usage: ip4 list [all|names|routers]\n\n")
+			fmt.Fprintf(os.Stderr, "Subcommands:\n")
+			fmt.Fprintf(os.Stderr, "  (default)   List interfaces with IPv4 addresses\n")
+			fmt.Fprintf(os.Stderr, "  all         Show all details for all interfaces\n")
+			fmt.Fprintf(os.Stderr, "  names       Print interface names only\n")
+			fmt.Fprintf(os.Stderr, "  routers     Print router addresses\n")
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "Unknown list subcommand: %s\n\n", args[0])
+			fmt.Fprintf(os.Stderr, "Usage: ip4 list [all|names|routers]\n")
+			os.Exit(1)
+		}
+	} else if len(args) > 1 {
+		fmt.Fprintf(os.Stderr, "Usage: ip4 list [all|names|routers]\n")
+		os.Exit(1)
+	}
 
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		log.Fatal("Error getting network interfaces:", err)
 	}
 
-	if showNames {
+	if mode == "names" {
 		var names []string
 		for _, iface := range interfaces {
 			names = append(names, iface.Name)
@@ -250,7 +263,7 @@ func cmdList(args []string) {
 	var results []ifaceResult
 	for _, iface := range interfaces {
 		ipv4, ipv6, mac, status, router := getInterfaceDetails(iface)
-		if !showAll && !showRouter && ipv4 == "" {
+		if mode != "all" && mode != "routers" && ipv4 == "" {
 			continue
 		}
 		results = append(results, ifaceResult{iface.Name, ipv4, ipv6, mac, status, router})
@@ -261,7 +274,7 @@ func cmdList(args []string) {
 	})
 
 	if len(results) == 0 {
-		if showAll {
+		if mode == "all" {
 			fmt.Println("No network interfaces found")
 		} else {
 			fmt.Println("No interfaces with IPv4 addresses found")
@@ -269,20 +282,21 @@ func cmdList(args []string) {
 		os.Exit(1)
 	}
 
-	if showRouter {
+	switch mode {
+	case "routers":
 		for _, result := range results {
 			color := getColorForInterface(result.name)
 			coloredName := colorize(result.name+":", color)
 			fmt.Printf("%-20s %s\n", coloredName, result.router)
 		}
-	} else if showAll {
+	case "all":
 		for i, result := range results {
 			printInterfaceDetails(result.name, result.ipv4, result.ipv6, result.mac, result.status, result.router)
 			if i < len(results)-1 {
 				fmt.Println()
 			}
 		}
-	} else {
+	default:
 		for _, result := range results {
 			color := getColorForInterface(result.name)
 			coloredName := colorize(result.name+":", color)
@@ -291,33 +305,17 @@ func cmdList(args []string) {
 	}
 }
 
-func cmdShow(args []string) {
-	fs := flag.NewFlagSet("show", flag.ExitOnError)
-	var showRouter bool
-	fs.BoolVar(&showRouter, "r", false, "print the router address instead of IPv4")
-	fs.Parse(args)
-
-	if fs.NArg() != 1 {
-		fmt.Fprintf(os.Stderr, "Usage: ip4 show [-r] <interface>\n")
+func cmdPrint(args []string) {
+	if len(args) != 1 {
+		fmt.Fprintf(os.Stderr, "Usage: ip4 print <interface>\n")
 		os.Exit(1)
 	}
 
-	interfaceName := fs.Arg(0)
+	interfaceName := args[0]
 	iface, err := findInterface(interfaceName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", err)
 		os.Exit(1)
-	}
-
-	if showRouter {
-		router := getRouterForInterface(iface.Name)
-		if router != "" {
-			fmt.Println(router)
-		} else {
-			fmt.Fprintf(os.Stderr, "Error: no router found for interface '%s'\n", interfaceName)
-			os.Exit(1)
-		}
-		return
 	}
 
 	ipv4, _, _, _, _ := getInterfaceDetails(*iface)
@@ -329,16 +327,13 @@ func cmdShow(args []string) {
 	}
 }
 
-func cmdStatus(args []string) {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	fs.Parse(args)
-
-	if fs.NArg() != 1 {
-		fmt.Fprintf(os.Stderr, "Usage: ip4 status <interface>\n")
+func cmdInfo(args []string) {
+	if len(args) != 1 {
+		fmt.Fprintf(os.Stderr, "Usage: ip4 info <interface>\n")
 		os.Exit(1)
 	}
 
-	interfaceName := fs.Arg(0)
+	interfaceName := args[0]
 	iface, err := findInterface(interfaceName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", err)
@@ -361,10 +356,10 @@ func main() {
 	switch cmd {
 	case "list":
 		cmdList(args)
-	case "show":
-		cmdShow(args)
-	case "status":
-		cmdStatus(args)
+	case "print":
+		cmdPrint(args)
+	case "info":
+		cmdInfo(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
