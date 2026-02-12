@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -231,10 +232,225 @@ func findInterface(name string) (*Interface, error) {
 	return nil, fmt.Errorf("interface '%s' not found", name)
 }
 
+// parseIPv4Part parses a single numeric part, handling decimal, octal (0-prefix), and hex (0x-prefix).
+func parseIPv4Part(s string) (uint64, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty part")
+	}
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		return strconv.ParseUint(s[2:], 16, 64)
+	}
+	if len(s) > 1 && s[0] == '0' {
+		return strconv.ParseUint(s, 8, 64)
+	}
+	return strconv.ParseUint(s, 10, 64)
+}
+
+// parseIPv4 parses an IPv4 address in any supported format and returns the 32-bit value.
+// Supports: quad-dotted, 3/2/1-part shorthand, octal parts, hex parts, uint32 decimal/hex.
+func parseIPv4(input string) (uint32, error) {
+	parts := strings.Split(input, ".")
+
+	switch len(parts) {
+	case 1:
+		v, err := parseIPv4Part(parts[0])
+		if err != nil {
+			return 0, fmt.Errorf("invalid address: %s", input)
+		}
+		if v > 0xFFFFFFFF {
+			return 0, fmt.Errorf("value out of range: %s", input)
+		}
+		return uint32(v), nil
+	case 2:
+		a, err := parseIPv4Part(parts[0])
+		if err != nil || a > 255 {
+			return 0, fmt.Errorf("invalid address: %s", input)
+		}
+		b, err := parseIPv4Part(parts[1])
+		if err != nil || b > 0xFFFFFF {
+			return 0, fmt.Errorf("invalid address: %s", input)
+		}
+		return uint32(a)<<24 | uint32(b), nil
+	case 3:
+		a, err := parseIPv4Part(parts[0])
+		if err != nil || a > 255 {
+			return 0, fmt.Errorf("invalid address: %s", input)
+		}
+		b, err := parseIPv4Part(parts[1])
+		if err != nil || b > 255 {
+			return 0, fmt.Errorf("invalid address: %s", input)
+		}
+		c, err := parseIPv4Part(parts[2])
+		if err != nil || c > 0xFFFF {
+			return 0, fmt.Errorf("invalid address: %s", input)
+		}
+		return uint32(a)<<24 | uint32(b)<<16 | uint32(c), nil
+	case 4:
+		var result uint32
+		for i, p := range parts {
+			v, err := parseIPv4Part(p)
+			if err != nil || v > 255 {
+				return 0, fmt.Errorf("invalid address: %s", input)
+			}
+			result |= uint32(v) << uint(24-8*i)
+		}
+		return result, nil
+	default:
+		return 0, fmt.Errorf("invalid address: %s", input)
+	}
+}
+
+func uint32ToDotted(v uint32) string {
+	return fmt.Sprintf("%d.%d.%d.%d", (v>>24)&0xff, (v>>16)&0xff, (v>>8)&0xff, v&0xff)
+}
+
+func uint32ToOctalDotted(v uint32) string {
+	return fmt.Sprintf("%#o.%#o.%#o.%#o", (v>>24)&0xff, (v>>16)&0xff, (v>>8)&0xff, v&0xff)
+}
+
+func uint32ToHexDotted(v uint32) string {
+	return fmt.Sprintf("%#x.%#x.%#x.%#x", (v>>24)&0xff, (v>>16)&0xff, (v>>8)&0xff, v&0xff)
+}
+
+func uint32To2Part(v uint32) string {
+	return fmt.Sprintf("%d.%d", (v>>24)&0xff, v&0xffffff)
+}
+
+func uint32ToOctal2Part(v uint32) string {
+	return fmt.Sprintf("%#o.%#o", (v>>24)&0xff, v&0xffffff)
+}
+
+func uint32ToHex2Part(v uint32) string {
+	return fmt.Sprintf("%#x.%#x", (v>>24)&0xff, v&0xffffff)
+}
+
+func uint32To3Part(v uint32) string {
+	return fmt.Sprintf("%d.%d.%d", (v>>24)&0xff, (v>>16)&0xff, v&0xffff)
+}
+
+func uint32ToOctal3Part(v uint32) string {
+	return fmt.Sprintf("%#o.%#o.%#o", (v>>24)&0xff, (v>>16)&0xff, v&0xffff)
+}
+
+func uint32ToHex3Part(v uint32) string {
+	return fmt.Sprintf("%#x.%#x.%#x", (v>>24)&0xff, (v>>16)&0xff, v&0xffff)
+}
+
+func cmdConvert(args []string) {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		fmt.Fprintf(os.Stderr, "Usage: ip4 convert <address> [format] [--no-label]\n\n")
+		fmt.Fprintf(os.Stderr, "Converts an IPv4 address between formats.\n")
+		fmt.Fprintf(os.Stderr, "The address can be an interface name, dotted notation,\n")
+		fmt.Fprintf(os.Stderr, "uint32 decimal/hex, or shorthand with octal/hex parts.\n\n")
+		fmt.Fprintf(os.Stderr, "Options:\n")
+		fmt.Fprintf(os.Stderr, "  --no-label   Print values only, without labels\n\n")
+		fmt.Fprintf(os.Stderr, "Formats:\n")
+		fmt.Fprintf(os.Stderr, "  (default)    Show all formats\n")
+		fmt.Fprintf(os.Stderr, "  dotted       Quad-dotted decimal (e.g. 127.0.0.1)\n")
+		fmt.Fprintf(os.Stderr, "  decimal      32-bit unsigned integer (e.g. 2130706433)\n")
+		fmt.Fprintf(os.Stderr, "  hex          32-bit hex (e.g. 0x7f000001)\n")
+		fmt.Fprintf(os.Stderr, "  octal        Octal quad-dotted (e.g. 0177.0.0.01)\n")
+		fmt.Fprintf(os.Stderr, "  hex-dotted   Hex quad-dotted (e.g. 0x7f.0x0.0x0.0x1)\n")
+		fmt.Fprintf(os.Stderr, "  2-part       2-part shorthand (e.g. 127.1)\n")
+		fmt.Fprintf(os.Stderr, "  octal-2-part Octal 2-part shorthand (e.g. 0177.01)\n")
+		fmt.Fprintf(os.Stderr, "  hex-2-part   Hex 2-part shorthand (e.g. 0x7f.0x1)\n")
+		fmt.Fprintf(os.Stderr, "  3-part       3-part shorthand (e.g. 127.0.1)\n")
+		fmt.Fprintf(os.Stderr, "  octal-3-part Octal 3-part shorthand (e.g. 0177.0.01)\n")
+		fmt.Fprintf(os.Stderr, "  hex-3-part   Hex 3-part shorthand (e.g. 0x7f.0x0.0x1)\n")
+		return
+	}
+
+	input := args[0]
+
+	// Try parsing as IP address first, then fall back to interface name
+	value, err := parseIPv4(input)
+	if err != nil {
+		info, ifErr := findInterface(input)
+		if ifErr != nil || info.IPv4 == "" {
+			fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+			os.Exit(1)
+		}
+		value, err = parseIPv4(info.IPv4)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+			os.Exit(1)
+		}
+	}
+
+	format := ""
+	noLabel := false
+	for _, arg := range args[1:] {
+		switch arg {
+		case "--no-label":
+			noLabel = true
+		default:
+			format = strings.ToLower(arg)
+		}
+	}
+
+	switch format {
+	case "":
+		if noLabel {
+			fmt.Println(uint32ToDotted(value))
+			fmt.Printf("%d\n", value)
+			fmt.Printf("0x%08x\n", value)
+			fmt.Println(uint32ToOctalDotted(value))
+			fmt.Println(uint32ToHexDotted(value))
+			fmt.Println(uint32To2Part(value))
+			fmt.Println(uint32ToOctal2Part(value))
+			fmt.Println(uint32ToHex2Part(value))
+			fmt.Println(uint32To3Part(value))
+			fmt.Println(uint32ToOctal3Part(value))
+			fmt.Println(uint32ToHex3Part(value))
+		} else {
+			fmt.Printf("dotted:       %s\n", uint32ToDotted(value))
+			fmt.Printf("decimal:      %d\n", value)
+			fmt.Printf("hex:          0x%08x\n", value)
+			fmt.Printf("octal:        %s\n", uint32ToOctalDotted(value))
+			fmt.Printf("hex-dotted:   %s\n", uint32ToHexDotted(value))
+			fmt.Printf("2-part:       %s\n", uint32To2Part(value))
+			fmt.Printf("octal-2-part: %s\n", uint32ToOctal2Part(value))
+			fmt.Printf("hex-2-part:   %s\n", uint32ToHex2Part(value))
+			fmt.Printf("3-part:       %s\n", uint32To3Part(value))
+			fmt.Printf("octal-3-part: %s\n", uint32ToOctal3Part(value))
+			fmt.Printf("hex-3-part:   %s\n", uint32ToHex3Part(value))
+		}
+	case "dotted":
+		fmt.Println(uint32ToDotted(value))
+	case "decimal":
+		fmt.Printf("%d\n", value)
+	case "hex":
+		fmt.Printf("0x%08x\n", value)
+	case "octal":
+		fmt.Println(uint32ToOctalDotted(value))
+	case "hex-dotted":
+		fmt.Println(uint32ToHexDotted(value))
+	case "2-part":
+		fmt.Println(uint32To2Part(value))
+	case "octal-2-part":
+		fmt.Println(uint32ToOctal2Part(value))
+	case "hex-2-part":
+		fmt.Println(uint32ToHex2Part(value))
+	case "3-part":
+		fmt.Println(uint32To3Part(value))
+	case "octal-3-part":
+		fmt.Println(uint32ToOctal3Part(value))
+	case "hex-3-part":
+		fmt.Println(uint32ToHex3Part(value))
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown format: %s\n\n", format)
+		fmt.Fprintf(os.Stderr, "Formats: dotted, decimal, hex, octal, hex-dotted,\n")
+		fmt.Fprintf(os.Stderr, "         2-part, octal-2-part, hex-2-part,\n")
+		fmt.Fprintf(os.Stderr, "         3-part, octal-3-part, hex-3-part\n")
+		os.Exit(1)
+	}
+}
+
 func usage() {
 	fmt.Fprintf(os.Stderr, "Usage: ip4 [command] [arguments]\n\n")
 	fmt.Fprintf(os.Stderr, "Commands:\n")
 	fmt.Fprintf(os.Stderr, "  list [all|names|routers]       List interfaces and their addresses\n")
+	fmt.Fprintf(os.Stderr, "  convert <address> [format]     Convert IPv4 address between formats\n")
 	fmt.Fprintf(os.Stderr, "  <interface> [field]             Query an interface (default: IPv4)\n")
 	fmt.Fprintf(os.Stderr, "\nFields: ip4, ip6/ipv6/6, mac/m, router/r, status/stat/s\n")
 }
@@ -381,6 +597,8 @@ func main() {
 	switch cmd {
 	case "list":
 		cmdList(args)
+	case "convert":
+		cmdConvert(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
