@@ -344,6 +344,17 @@ func cmdQuery(args []string) {
 	}
 
 	field := args[1]
+	if field == "-h" || field == "--help" || field == "help" {
+		fmt.Fprintf(os.Stderr, "Usage: ip4 <interface> [field]\n\n")
+		fmt.Fprintf(os.Stderr, "Fields:\n")
+		fmt.Fprintf(os.Stderr, "  (default)          IPv4 address\n")
+		fmt.Fprintf(os.Stderr, "  ip6, ipv6, 6       IPv6 address\n")
+		fmt.Fprintf(os.Stderr, "  mac, m             MAC address\n")
+		fmt.Fprintf(os.Stderr, "  router, r          Router/gateway address\n")
+		fmt.Fprintf(os.Stderr, "  status, stat, s    Interface status\n")
+		fmt.Fprintf(os.Stderr, "  info, all          All details\n")
+		return
+	}
 	if field == "info" || field == "all" {
 		info.Print()
 		return
